@@ -41,7 +41,7 @@ jobs:
 
       - name: clippy (hydrate, wasm32)
         if: matrix.job == 'clippy-hydrate'
-        run: cargo clippy --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy -p gitnodes-app --no-default-features --features hydrate --target wasm32-unknown-unknown -- -D warnings
 
       - name: test
         if: matrix.job == 'test'
