@@ -60,10 +60,7 @@ pub fn is_included_md(path: &str) -> bool {
         }
     }
     let file = path.rsplit('/').next().unwrap_or(path);
-    if file.eq_ignore_ascii_case("README.md") || file.eq_ignore_ascii_case("AGENTS.md") {
-        return false;
-    }
-    true
+    !(file.eq_ignore_ascii_case("README.md") || file.eq_ignore_ascii_case("AGENTS.md"))
 }
 
 pub fn parse_file(raw: &str, rel: &str, sha: &str, config: &BrainConfig) -> Option<Parsed> {
