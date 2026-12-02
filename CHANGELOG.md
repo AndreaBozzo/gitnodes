@@ -14,6 +14,9 @@ versioning once public releases begin.
   (`link_unresolved`) or a name shared by several notes (`link_ambiguous`) makes
   no edge and is listed by `gitnodes doctor` and `validate_brain`. The generated
   `AGENTS.md` now allows wikilinks.
+- Renaming a note rewrites the wikilinks that point at it, as it already did for
+  markdown links. The label and heading are kept, and the path form is used
+  when the new file name would be ambiguous.
 
 ## 0.2.0 — 2026-08-29
 

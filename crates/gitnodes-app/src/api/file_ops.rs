@@ -175,8 +175,18 @@ async fn prepare_rename_transaction(
 
     // Find every file that links to old_path. Walk the tree once, read each
     // candidate, and string-scan for link targets that resolve to old_path.
-    let (_nodes, _edges) = storage.load_graph(token, &config).await?;
+    let (nodes, _edges) = storage.load_graph(token, &config).await?;
     let all_paths = collect_repo_md_paths(token, storage).await?;
+    // Wikilinks resolve against the notes that are graph nodes, so the rewrite
+    // judges them against that set before and after the rename.
+    let wiki = WikiRename::new(
+        nodes
+            .iter()
+            .map(|node| node.path.as_str())
+            .filter(|path| !path.is_empty()),
+        old_path,
+        new_path,
+    );
 
     // Collect every referrer that needs a link rewrite together with the
     // renamed file's new path. They will be committed together via the Git
@@ -192,14 +202,17 @@ async fn prepare_rename_transaction(
             Ok(v) => v,
             Err(_) => continue,
         };
-        let Some(rewritten) = rewrite_links(&content, candidate, old_path, new_path) else {
+        let Some(rewritten) = rewrite_referrer(&content, candidate, old_path, new_path, &wiki)
+        else {
             continue;
         };
         upserts.push((candidate.clone(), rewritten));
         expected_shas.push((candidate.clone(), sha));
         updated_referrers.push(candidate.clone());
     }
-    upserts.push((new_path.to_string(), old_content));
+    // The moved note keeps its own content, except wikilinks that name itself.
+    let moved_content = wiki.rewrite(&old_content).unwrap_or(old_content);
+    upserts.push((new_path.to_string(), moved_content));
 
     let referrer_count = updated_referrers.len();
     let message = user_msg.unwrap_or_else(|| {
@@ -255,6 +268,63 @@ async fn collect_repo_md_paths(
         .filter(|e| e.kind == "blob" && is_included_md(&e.path))
         .map(|e| e.path)
         .collect())
+}
+
+/// The note sets a rename is judged against: the graph nodes as they are, and
+/// as they will be once `old_path` is `new_path`.
+#[cfg(feature = "ssr")]
+struct WikiRename<'a> {
+    old_index: gitnodes_graph::WikiIndex,
+    new_index: gitnodes_graph::WikiIndex,
+    old_path: &'a str,
+    new_path: &'a str,
+}
+
+#[cfg(feature = "ssr")]
+impl<'a> WikiRename<'a> {
+    fn new<'p>(
+        node_paths: impl Iterator<Item = &'p str> + Clone,
+        old_path: &'a str,
+        new_path: &'a str,
+    ) -> Self {
+        Self {
+            old_index: gitnodes_graph::WikiIndex::new(node_paths.clone()),
+            new_index: gitnodes_graph::WikiIndex::new(
+                node_paths.map(|path| if path == old_path { new_path } else { path }),
+            ),
+            old_path,
+            new_path,
+        }
+    }
+
+    /// Rewrite the wikilinks of `content` that resolve to the renamed note,
+    /// keeping label and heading. `None` when nothing changed.
+    fn rewrite(&self, content: &str) -> Option<String> {
+        gitnodes_graph::rewrite_wikilink_targets(content, |target| {
+            gitnodes_graph::retarget_for_rename(
+                &self.old_index,
+                &self.new_index,
+                self.old_path,
+                self.new_path,
+                target,
+            )
+        })
+    }
+}
+
+/// Rewrite every markdown link and wikilink in a note that points at
+/// `old_target`. Returns `None` if nothing changed.
+#[cfg(feature = "ssr")]
+fn rewrite_referrer(
+    content: &str,
+    file_path: &str,
+    old_target: &str,
+    new_target: &str,
+    wiki: &WikiRename<'_>,
+) -> Option<String> {
+    let markdown = rewrite_links(content, file_path, old_target, new_target);
+    let wikilinks = wiki.rewrite(markdown.as_deref().unwrap_or(content));
+    wikilinks.or(markdown)
 }
 
 /// Given the content of `file_path`, rewrite any `](X)` whose X resolves to
@@ -808,5 +878,126 @@ mod rewrite_links_tests {
         let jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF";
         assert!(content_matches_ext(jpeg, "jpg"));
         assert!(content_matches_ext(jpeg, "jpeg"));
+    }
+}
+
+/// Tests for the wikilink half of a rename: referrers keep their edges, and
+/// markdown links keep being rewritten alongside.
+#[cfg(all(test, feature = "ssr"))]
+mod rewrite_wikilinks_tests {
+    use super::*;
+    use gitnodes_graph::{RawFile, build_graph};
+
+    const OLD: &str = "concepts/old.md";
+
+    fn wiki(nodes: &[&str], old: &str, new: &str) -> WikiRename<'static> {
+        // Leak the paths: tests only, and `WikiRename` borrows them.
+        let old: &'static str = Box::leak(old.to_string().into_boxed_str());
+        let new: &'static str = Box::leak(new.to_string().into_boxed_str());
+        WikiRename::new(nodes.iter().copied(), old, new)
+    }
+
+    fn rename(nodes: &[&str], new: &str, from: &str, content: &str) -> Option<String> {
+        rewrite_referrer(content, from, OLD, new, &wiki(nodes, OLD, new))
+    }
+
+    #[test]
+    fn rewrites_a_wikilink_to_the_renamed_note() {
+        let out = rename(
+            &[OLD, "concepts/host.md"],
+            "adrs/new.md",
+            "concepts/host.md",
+            "see [[old#h|label]]",
+        );
+        assert_eq!(out.as_deref(), Some("see [[new#h|label]]"));
+    }
+
+    #[test]
+    fn rewrites_markdown_links_and_wikilinks_in_one_note() {
+        let out = rename(
+            &[OLD, "concepts/host.md"],
+            "concepts/new.md",
+            "concepts/host.md",
+            "[a](old.md) and [[old]] and [[concepts/old.md]]",
+        );
+        assert_eq!(
+            out.as_deref(),
+            Some("[a](./new.md) and [[new]] and [[concepts/new.md]]")
+        );
+    }
+
+    #[test]
+    fn a_markdown_only_referrer_is_rewritten_as_before() {
+        let out = rename(
+            &[OLD, "concepts/host.md"],
+            "adrs/new.md",
+            "concepts/host.md",
+            "[a](old.md) [[other]]",
+        );
+        assert_eq!(out.as_deref(), Some("[a](../adrs/new.md) [[other]]"));
+    }
+
+    #[test]
+    fn a_referrer_without_links_to_the_note_is_left_alone() {
+        let out = rename(
+            &[OLD, "concepts/host.md", "concepts/b.md"],
+            "adrs/new.md",
+            "concepts/host.md",
+            "[[b]] `[[old]]` ![[old]] [x](b.md)",
+        );
+        assert_eq!(out, None);
+    }
+
+    #[test]
+    fn the_moved_note_rewrites_wikilinks_that_name_itself() {
+        let nodes = [OLD, "concepts/host.md"];
+        let w = wiki(&nodes, OLD, "adrs/new.md");
+        assert_eq!(w.rewrite("me: [[old]]").as_deref(), Some("me: [[new]]"));
+        assert_eq!(w.rewrite("[[host]]"), None);
+    }
+
+    #[test]
+    fn rewritten_referrers_keep_their_edges_in_the_graph() {
+        fn note(body: &str) -> String {
+            format!("---\ntype: concept\ntopic: T\n---\n{body}\n")
+        }
+        let config = gitnodes_domain::BrainConfig::default();
+        let paths = [OLD, "concepts/host.md", "x/new.md"];
+        let host_body = "[[old|label]] [[concepts/old#h]] [[old.md]]";
+        let host = note(host_body);
+        let new_path = "adrs/new.md";
+        let wiki = wiki(&paths, OLD, new_path);
+        let rewritten = rewrite_referrer(&host, "concepts/host.md", OLD, new_path, &wiki).unwrap();
+
+        let raw = |path: &str, content: &str| RawFile {
+            path: path.to_string(),
+            sha: "sha".to_string(),
+            content: content.to_string(),
+        };
+        let edges_to_renamed = |files: &[RawFile], target: &str| {
+            let (nodes, edges) = build_graph(files, &config);
+            let id = |path: &str| nodes.iter().find(|n| n.path == path).map(|n| n.id);
+            let (host_id, target_id) = (id("concepts/host.md").unwrap(), id(target).unwrap());
+            edges
+                .iter()
+                .filter(|e| e.from == host_id && e.to == target_id)
+                .count()
+        };
+
+        let before = [
+            raw(OLD, &note("x")),
+            raw("concepts/host.md", &host),
+            raw("x/new.md", &note("other")),
+        ];
+        let after = [
+            raw(new_path, &note("x")),
+            raw("concepts/host.md", &rewritten),
+            raw("x/new.md", &note("other")),
+        ];
+        assert_eq!(edges_to_renamed(&before, OLD), 1);
+        // The new stem is shared with x/new.md, so the rewrite used the path.
+        assert!(rewritten.contains("[[adrs/new|label]]"), "{rewritten}");
+        assert_eq!(edges_to_renamed(&after, new_path), 1);
+        assert_eq!(edges_to_renamed(&after, "x/new.md"), 0);
     }
 }

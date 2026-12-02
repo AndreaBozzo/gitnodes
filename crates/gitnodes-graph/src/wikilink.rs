@@ -25,6 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use gitnodes_domain::split_frontmatter;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 
 use crate::parse::{Parsed, is_included_md};
@@ -203,6 +204,79 @@ impl WikiIndex {
 fn stem_key(path: &str) -> String {
     let file = path.rsplit('/').next().unwrap_or(path);
     file.strip_suffix(".md").unwrap_or(file).to_lowercase()
+}
+
+/// The text a wikilink should carry after `old_path` was renamed to
+/// `new_path`, or `None` when `target` does not resolve to `old_path` or its
+/// text can stay as it is.
+///
+/// A bare name stays bare when the new stem resolves to the new path, and
+/// becomes a path otherwise (the new stem may now be ambiguous or shadowed).
+/// A path stays a path. The `.md` suffix is kept or left out as written. A
+/// target that cannot be spelled so that it resolves to the new path is left
+/// as it is.
+pub fn retarget_for_rename(
+    old_index: &WikiIndex,
+    new_index: &WikiIndex,
+    old_path: &str,
+    new_path: &str,
+    target: &str,
+) -> Option<String> {
+    if old_index.resolve(target) != WikiResolution::Found(old_path.to_string()) {
+        return None;
+    }
+    let with_md = target.trim().ends_with(".md");
+    let spell = |path: &str| {
+        let base = path.strip_suffix(".md").unwrap_or(path);
+        if with_md {
+            format!("{base}.md")
+        } else {
+            base.to_string()
+        }
+    };
+    let mut chosen = spell(new_path);
+    if !target.contains('/') {
+        let file = new_path.rsplit('/').next().unwrap_or(new_path);
+        let bare = spell(file);
+        if new_index.resolve(&bare) == WikiResolution::Found(new_path.to_string()) {
+            chosen = bare;
+        }
+    }
+    // Never write a form that does not resolve to the new path or that does
+    // not survive scanning (a path holding `|`, `#` or brackets).
+    let resolves = new_index.resolve(&chosen) == WikiResolution::Found(new_path.to_string());
+    let scans = scan_wikilinks(&format!("[[{chosen}]]"))
+        .first()
+        .is_some_and(|link| link.target == chosen);
+    (resolves && scans && chosen != target.trim()).then_some(chosen)
+}
+
+/// Rewrite the target text of the wikilinks in a note (frontmatter untouched)
+/// with `retarget`, keeping heading, label and the rest of the text. Returns
+/// `None` when nothing changed.
+pub fn rewrite_wikilink_targets(
+    content: &str,
+    mut retarget: impl FnMut(&str) -> Option<String>,
+) -> Option<String> {
+    let (_, body) = split_frontmatter(content);
+    let offset = content.len() - body.len();
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut changed = false;
+    for link in scan_wikilinks(body) {
+        let Some(new_target) = retarget(&link.target) else {
+            continue;
+        };
+        out.push_str(&content[copied..offset + link.range.start]);
+        out.push_str(&new_target);
+        copied = offset + link.range.end;
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    out.push_str(&content[copied..]);
+    Some(out)
 }
 
 #[cfg(test)]
@@ -393,5 +467,137 @@ mod tests {
         assert_eq!(idx.resolve("v0.14.md"), found("notes/v0.14.md"));
         assert_eq!(idx.resolve("v0"), WikiResolution::Missing);
         assert_eq!(idx.resolve("v1.txt"), WikiResolution::Missing);
+    }
+
+    /// Rewrite `content` for the rename of `old` to `new` among `all` notes.
+    fn rename(all: &[&str], old: &str, new: &str, content: &str) -> Option<String> {
+        let old_index = index(all);
+        let renamed: Vec<&str> = all
+            .iter()
+            .map(|p| if *p == old { new } else { *p })
+            .collect();
+        let new_index = index(&renamed);
+        rewrite_wikilink_targets(content, |target| {
+            retarget_for_rename(&old_index, &new_index, old, new, target)
+        })
+    }
+
+    const OLD: &str = "concepts/old.md";
+
+    #[test]
+    fn rename_leaves_a_bare_name_alone_when_the_stem_still_resolves() {
+        let all = [OLD, "concepts/b.md"];
+        assert_eq!(
+            rename(&all, OLD, "adrs/old.md", "[[old]] [[old#h|l]]"),
+            None
+        );
+    }
+
+    #[test]
+    fn rename_rewrites_a_bare_name_and_keeps_heading_and_label() {
+        let all = [OLD, "concepts/b.md"];
+        let out = rename(
+            &all,
+            OLD,
+            "adrs/new.md",
+            "x [[old]] [[old#h]] [[old|l]] [[old#h|l]]",
+        );
+        assert_eq!(
+            out.as_deref(),
+            Some("x [[new]] [[new#h]] [[new|l]] [[new#h|l]]")
+        );
+    }
+
+    #[test]
+    fn rename_keeps_the_md_suffix_as_written() {
+        let all = [OLD];
+        assert_eq!(
+            rename(&all, OLD, "adrs/new.md", "[[old.md]] [[old]]").as_deref(),
+            Some("[[new.md]] [[new]]")
+        );
+    }
+
+    #[test]
+    fn rename_keeps_a_path_a_path() {
+        let all = [OLD, "adrs/other.md"];
+        let out = rename(
+            &all,
+            OLD,
+            "adrs/new.md",
+            "[[concepts/old]] [[concepts/old.md#h|l]]",
+        );
+        assert_eq!(out.as_deref(), Some("[[adrs/new]] [[adrs/new.md#h|l]]"));
+    }
+
+    #[test]
+    fn rename_switches_to_the_path_when_the_new_stem_is_ambiguous() {
+        let all = [OLD, "x/new.md"];
+        let out = rename(&all, OLD, "adrs/new.md", "[[old]] [[old.md]]");
+        assert_eq!(out.as_deref(), Some("[[adrs/new]] [[adrs/new.md]]"));
+    }
+
+    #[test]
+    fn rename_matches_the_name_ignoring_case() {
+        let all = [OLD];
+        assert_eq!(
+            rename(&all, OLD, "concepts/new.md", "[[OLD]]").as_deref(),
+            Some("[[new]]")
+        );
+    }
+
+    #[test]
+    fn rename_does_not_touch_links_that_do_not_resolve_to_the_renamed_note() {
+        // Ambiguous before the rename, another note, a missing target.
+        let all = [OLD, "y/old.md", "concepts/b.md"];
+        assert_eq!(
+            rename(&all, OLD, "adrs/new.md", "[[old]] [[b]] [[gone]]"),
+            None
+        );
+    }
+
+    #[test]
+    fn rename_leaves_code_embeds_and_frontmatter_alone() {
+        let all = [OLD];
+        let content = "---\ntype: concept\nrelated: [[old]]\n---\n\
+                       `[[old]]` ![[old]]\n```\n[[old]]\n```\n[[old]]\n";
+        let out = rename(&all, OLD, "adrs/new.md", content).unwrap();
+        assert_eq!(
+            out,
+            "---\ntype: concept\nrelated: [[old]]\n---\n\
+             `[[old]]` ![[old]]\n```\n[[old]]\n```\n[[new]]\n"
+        );
+    }
+
+    #[test]
+    fn rename_keeps_non_ascii_text_and_escaped_table_pipes() {
+        let all = [OLD];
+        let out = rename(
+            &all,
+            OLD,
+            "adrs/new.md",
+            "é | [[old\\|ü]] 日本 [[ old ]] 😀",
+        );
+        assert_eq!(out.as_deref(), Some("é | [[new\\|ü]] 日本 [[ new ]] 😀"));
+    }
+
+    #[test]
+    fn rename_never_writes_a_form_that_does_not_resolve_or_scan() {
+        let all = [OLD];
+        // `#` and `|` cannot be spelled inside a wikilink.
+        assert_eq!(rename(&all, OLD, "adrs/new#1.md", "[[old]]"), None);
+        assert_eq!(rename(&all, OLD, "adrs/a|b.md", "[[old]]"), None);
+    }
+
+    #[test]
+    fn rename_rewritten_links_resolve_to_the_new_path() {
+        let all = [OLD, "x/new.md", "y/other.md"];
+        let new_path = "adrs/new.md";
+        let renamed = ["adrs/new.md", "x/new.md", "y/other.md"];
+        let new_index = index(&renamed);
+        for target in ["old", "old.md", "OLD", "concepts/old", "concepts/old.md"] {
+            let out = rename(&all, OLD, new_path, &format!("[[{target}]]")).unwrap();
+            let rewritten = &scan_wikilinks(&out)[0].target;
+            assert_eq!(new_index.resolve(rewritten), found(new_path), "{target}");
+        }
     }
 }

@@ -30,7 +30,10 @@ mod wikilink;
 
 pub use layout::{edge_attraction_multiplier, layout};
 pub use parse::{LinkForm, Parsed, ParsedLink, is_included_md, parse_file};
-pub use wikilink::{WikiIndex, WikiLink, WikiResolution, scan_wikilinks};
+pub use wikilink::{
+    WikiIndex, WikiLink, WikiResolution, retarget_for_rename, rewrite_wikilink_targets,
+    scan_wikilinks,
+};
 
 /// A file fetched from the Brain repo, fed into `build_graph`.
 pub struct RawFile {
