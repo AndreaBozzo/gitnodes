@@ -15,7 +15,6 @@
 </p>
 
 <p align="center">
-  <a href="https://gitnodes-demo-production.up.railway.app">Live demo</a> ·
   <a href="#try-it-in-60-seconds">Try locally</a> ·
   <a href="docs/README.md">Documentation</a> ·
   <a href="docs/guides/AGENT_WALKTHROUGH.md">Agent walkthrough</a>
