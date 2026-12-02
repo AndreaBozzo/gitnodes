@@ -31,7 +31,10 @@ pub use config::{
     slugify_view_name,
 };
 pub use error::{BrainError, ConflictKind};
-pub use frontmatter::split_frontmatter;
+pub use frontmatter::{
+    DEFAULT_TYPE_KEY, ParentNotMapping, get_path_in_map, get_path_in_mapping, set_path_in_map,
+    split_frontmatter,
+};
 pub use types::{BrainFilePayload, Edge, EdgeKind, EditMode, EditPrefill, Node, WriteIntent};
 pub use work_items::{
     ExternalWorkItemBinding, ExternalWorkItemSystem, WorkItem, WorkItemKind, WorkItemState,

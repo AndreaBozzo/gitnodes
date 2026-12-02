@@ -392,6 +392,22 @@ mod views_transaction_tests {
     }
 
     #[test]
+    fn views_save_keeps_a_custom_type_key() {
+        let existing = "type_key: metadata.type\ndefault_type: concept\nnode_types:\n  - name: concept\n    label: Concept\n    directory: concepts\n    accent: '#112233'\n";
+        let (cfg, yaml) = build_views_config(existing, Vec::new()).expect("rebuild");
+        assert_eq!(cfg.type_key, "metadata.type");
+        assert!(yaml.contains("type_key: metadata.type"), "yaml:\n{yaml}");
+        let reparsed = BrainConfig::parse(&yaml).expect("reparse");
+        assert_eq!(reparsed.type_key, "metadata.type");
+    }
+
+    #[test]
+    fn views_save_adds_no_type_key_for_the_default() {
+        let (_, yaml) = build_views_config("", Vec::new()).expect("rebuild");
+        assert!(!yaml.contains("type_key"), "yaml:\n{yaml}");
+    }
+
+    #[test]
     fn stale_preview_sha_is_rejected() {
         let error = ensure_preview_sha(Some("OLD"), Some("NEW")).expect_err("stale");
         assert!(matches!(

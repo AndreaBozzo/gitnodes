@@ -14,7 +14,7 @@
 
 //! Parsing helpers: markdown file → internal `Parsed` intermediate.
 
-use gitnodes_domain::{BrainConfig, EdgeKind, split_frontmatter};
+use gitnodes_domain::{BrainConfig, EdgeKind, get_path_in_mapping, split_frontmatter};
 use serde_yaml::Value;
 
 use crate::wikilink::scan_wikilinks;
@@ -73,7 +73,7 @@ pub fn parse_file(raw: &str, rel: &str, sha: &str, config: &BrainConfig) -> Opti
     }
 
     let frontmatter = serde_yaml::from_str::<Value>(front).ok()?;
-    let node_type = yaml_string(&frontmatter, "type")?;
+    let node_type = yaml_string_at_path(&frontmatter, &config.type_key)?;
     let tags = yaml_string_sequence(&frontmatter, "tags");
 
     let title = config
@@ -117,6 +117,15 @@ pub fn parse_file(raw: &str, rel: &str, sha: &str, config: &BrainConfig) -> Opti
 fn yaml_string(root: &Value, key: &str) -> Option<String> {
     root.as_mapping()?
         .get(Value::String(key.to_string()))?
+        .as_str()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Like `yaml_string`, for a dotted path such as `metadata.type`.
+fn yaml_string_at_path(root: &Value, path: &str) -> Option<String> {
+    get_path_in_mapping(root.as_mapping()?, path)?
         .as_str()
         .map(str::trim)
         .filter(|v| !v.is_empty())
@@ -435,6 +444,82 @@ mod tests {
         .unwrap();
         assert_eq!(p.title, "Alpha Beta");
         assert_eq!(p.node_type, "concept".to_string());
+    }
+
+    fn nested_key_config() -> BrainConfig {
+        BrainConfig {
+            type_key: "metadata.type".to_string(),
+            ..BrainConfig::default()
+        }
+    }
+
+    #[test]
+    fn parse_reads_type_from_configured_nested_key() {
+        let raw = "---
+name: release-checklist
+metadata:
+  type: concept
+---
+body";
+        let p = parse_file(raw, "concepts/rc.md", "sha1", &nested_key_config()).unwrap();
+        assert_eq!(p.node_type, "concept");
+        // The same note is not a node without the key configured.
+        assert!(parse_file(raw, "concepts/rc.md", "sha1", &BrainConfig::default()).is_none());
+    }
+
+    #[test]
+    fn parse_has_no_top_level_fallback_when_key_is_configured() {
+        let raw = "---
+type: concept
+metadata:
+  owner: me
+---
+body";
+        assert!(parse_file(raw, "concepts/rc.md", "sha1", &nested_key_config()).is_none());
+        let wrong_parent = "---
+type: concept
+metadata: text
+---
+body";
+        assert!(parse_file(wrong_parent, "concepts/rc.md", "sha1", &nested_key_config()).is_none());
+    }
+
+    #[test]
+    fn parse_nested_type_value_is_trimmed_and_must_be_non_empty() {
+        let padded = "---
+metadata:
+  type: '  concept '
+---
+body";
+        let p = parse_file(padded, "concepts/a.md", "s", &nested_key_config()).unwrap();
+        assert_eq!(p.node_type, "concept");
+        let empty = "---
+metadata:
+  type: ''
+---
+body";
+        assert!(parse_file(empty, "concepts/a.md", "s", &nested_key_config()).is_none());
+    }
+
+    #[test]
+    fn build_graph_makes_nodes_from_nested_type_key() {
+        let files = vec![crate::RawFile {
+            path: "concepts/rc.md".to_string(),
+            sha: "sha1".to_string(),
+            content: "---
+name: rc
+metadata:
+  type: concept
+---
+# Release checklist
+body"
+                .to_string(),
+        }];
+        let (nodes, _) = crate::build_graph(&files, &nested_key_config());
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].node_type, "concept");
+        let (none, _) = crate::build_graph(&files, &BrainConfig::default());
+        assert!(none.is_empty());
     }
 
     #[test]

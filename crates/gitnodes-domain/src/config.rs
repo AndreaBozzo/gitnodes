@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
+use crate::frontmatter::DEFAULT_TYPE_KEY;
 use crate::work_items::{WorkItemKind, WorkItemState};
 
 /// The GitHub repository the app reads from and writes to.
@@ -644,6 +645,21 @@ pub struct BrainConfig {
     /// dimensions are introduced.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ViewSpec>,
+    /// Dotted path to the frontmatter key that holds the node type, for example
+    /// `metadata.type`. The default is `type`, which is not serialized.
+    #[serde(
+        default = "default_type_key",
+        skip_serializing_if = "is_default_type_key"
+    )]
+    pub type_key: String,
+}
+
+fn default_type_key() -> String {
+    DEFAULT_TYPE_KEY.to_string()
+}
+
+fn is_default_type_key(key: &String) -> bool {
+    key == DEFAULT_TYPE_KEY
 }
 
 /// A named, target-scoped saved filter set. Each view maps to the same
@@ -695,6 +711,8 @@ pub enum ConfigError {
         field: &'static str,
         key: String,
     },
+    #[error("invalid type_key {key:?}: {reason}")]
+    InvalidTypeKey { key: String, reason: String },
     #[error("node_types is empty")]
     Empty,
     #[error("duplicate view slug: {0}")]
@@ -753,12 +771,19 @@ impl BrainConfig {
             }
             validate_frontmatter_fields(spec)?;
         }
+        validate_type_key(self)?;
         if !names.contains(&self.default_type) {
             return Err(ConfigError::UnknownDefault(self.default_type.clone()));
         }
         validate_link_fields(&self.node_types, &names)?;
         validate_views(&self.views, &names)?;
         Ok(())
+    }
+
+    /// First segment of `type_key`: the top-level frontmatter key the type
+    /// lives under. For the default `type` it is `type` itself.
+    pub fn type_key_root(&self) -> &str {
+        self.type_key.split('.').next().unwrap_or(&self.type_key)
     }
 
     pub fn lookup(&self, name: &str) -> Option<&NodeTypeSpec> {
@@ -931,6 +956,54 @@ pub fn slugify_view_name(name: &str) -> String {
 fn is_valid_hex_color(s: &str) -> bool {
     let bytes = s.as_bytes();
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+fn validate_type_key(cfg: &BrainConfig) -> Result<(), ConfigError> {
+    let invalid = |reason: String| ConfigError::InvalidTypeKey {
+        key: cfg.type_key.clone(),
+        reason,
+    };
+    if cfg.type_key.trim().is_empty() {
+        return Err(invalid("the path is empty".to_string()));
+    }
+    if cfg
+        .type_key
+        .split('.')
+        .any(|segment| segment.trim().is_empty())
+    {
+        return Err(invalid("the path has an empty segment".to_string()));
+    }
+    if cfg
+        .type_key
+        .split('.')
+        .any(|segment| segment != segment.trim())
+    {
+        return Err(invalid(
+            "a segment has leading or trailing whitespace".to_string(),
+        ));
+    }
+    let root = cfg.type_key_root();
+    if root == "author" || root == "tags" {
+        return Err(invalid(format!("`{root}` is a reserved frontmatter field")));
+    }
+    for spec in &cfg.node_types {
+        let claims = [
+            ("title_key", spec.title_key.as_deref()),
+            ("date_create_field", spec.date_create_field.as_deref()),
+            ("date_update_field", spec.date_update_field.as_deref()),
+        ]
+        .into_iter()
+        .find(|(_, key)| *key == Some(root))
+        .map(|(field, _)| field)
+        .or_else(|| spec.link_fields.contains_key(root).then_some("link_fields"));
+        if let Some(field) = claims {
+            return Err(invalid(format!(
+                "`{root}` is already used as {field} by type {:?}",
+                spec.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn validate_frontmatter_fields(spec: &NodeTypeSpec) -> Result<(), ConfigError> {
@@ -1127,6 +1200,7 @@ impl Default for BrainConfig {
             default_type: "concept".into(),
             label_taxonomy: default_label_taxonomy(),
             views: Vec::new(),
+            type_key: default_type_key(),
         }
     }
 }
@@ -1359,6 +1433,161 @@ node_types:
         let yaml = serde_yaml::to_string(&cfg).unwrap();
         let parsed = BrainConfig::parse(&yaml).unwrap();
         assert_eq!(cfg, parsed);
+    }
+
+    #[test]
+    fn type_key_defaults_to_type_and_is_not_serialized() {
+        let cfg = BrainConfig::default();
+        assert_eq!(cfg.type_key, "type");
+        let yaml = serde_yaml::to_string(&cfg).unwrap();
+        assert!(
+            !yaml.contains("type_key"),
+            "default leaked:
+{yaml}"
+        );
+        let parsed = BrainConfig::parse(
+            "node_types:
+  - name: a
+    label: A
+    directory: a
+    accent: '#112233'
+default_type: a
+",
+        )
+        .unwrap();
+        assert_eq!(parsed.type_key, "type");
+    }
+
+    #[test]
+    fn type_key_custom_roundtrips_yaml() {
+        let cfg = BrainConfig {
+            type_key: "metadata.type".into(),
+            ..Default::default()
+        };
+        let yaml = serde_yaml::to_string(&cfg).unwrap();
+        assert!(
+            yaml.contains("type_key: metadata.type"),
+            "yaml:
+{yaml}"
+        );
+        let parsed = BrainConfig::parse(&yaml).unwrap();
+        assert_eq!(parsed.type_key, "metadata.type");
+        assert_eq!(parsed.type_key_root(), "metadata");
+        assert_eq!(BrainConfig::default().type_key_root(), "type");
+    }
+
+    fn with_type_key(key: &str) -> BrainConfig {
+        BrainConfig {
+            type_key: key.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn type_key_validation_accepts_paths() {
+        for key in ["type", "kind", "metadata.type", "a.b.c"] {
+            with_type_key(key)
+                .validate()
+                .unwrap_or_else(|e| panic!("{key}: {e}"));
+        }
+    }
+
+    #[test]
+    fn type_key_validation_rejects_empty_path_and_segments() {
+        for (key, reason) in [
+            ("", "the path is empty"),
+            ("  ", "the path is empty"),
+            (".", "empty segment"),
+            ("a.", "empty segment"),
+            (".a", "empty segment"),
+            ("a..b", "empty segment"),
+            ("a. .b", "empty segment"),
+            (" a", "whitespace"),
+            ("a .b", "whitespace"),
+            ("a. b", "whitespace"),
+        ] {
+            match with_type_key(key).validate().unwrap_err() {
+                ConfigError::InvalidTypeKey { reason: got, .. } => {
+                    assert!(got.contains(reason), "{key:?}: {got}")
+                }
+                other => panic!("{key:?} gave {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn type_key_validation_rejects_author_and_tags_roots() {
+        for key in ["author", "tags", "author.name", "tags.x"] {
+            let err = with_type_key(key).validate().unwrap_err();
+            assert!(
+                matches!(err, ConfigError::InvalidTypeKey { .. }),
+                "{key:?} gave {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn type_key_validation_rejects_roots_claimed_by_a_type() {
+        // The default config's types claim these first segments through
+        // title_key, date fields and link_fields.
+        let base = BrainConfig::default();
+        let mut claimed: Vec<String> = Vec::new();
+        for spec in &base.node_types {
+            claimed.extend(spec.title_key.clone());
+            claimed.extend(spec.date_create_field.clone());
+            claimed.extend(spec.date_update_field.clone());
+            claimed.extend(spec.link_fields.keys().cloned());
+        }
+        assert!(!claimed.is_empty());
+        for key in claimed {
+            let err = with_type_key(&format!("{key}.type"))
+                .validate()
+                .unwrap_err();
+            assert!(
+                matches!(err, ConfigError::InvalidTypeKey { .. }),
+                "{key}: {err}"
+            );
+        }
+        // A type that claims a key through each route, one at a time.
+        for (field, spec_edit) in [
+            ("title_key", 0),
+            ("date_create_field", 1),
+            ("date_update_field", 2),
+            ("link_fields", 3),
+        ] {
+            let mut cfg = with_type_key("meta.type");
+            let spec = &mut cfg.node_types[0];
+            spec.title_key = None;
+            spec.date_create_field = None;
+            spec.date_update_field = None;
+            spec.link_fields.clear();
+            match spec_edit {
+                0 => spec.title_key = Some("meta".into()),
+                1 => spec.date_create_field = Some("meta".into()),
+                2 => spec.date_update_field = Some("meta".into()),
+                _ => {
+                    let target = cfg.node_types[1].name.clone();
+                    cfg.node_types[0].link_fields.insert("meta".into(), target);
+                }
+            }
+            let err = cfg.validate().unwrap_err();
+            match err {
+                ConfigError::InvalidTypeKey { reason, .. } => {
+                    assert!(reason.contains(field), "{field}: {reason}")
+                }
+                other => panic!("{field}: {other}"),
+            }
+        }
+    }
+
+    #[test]
+    fn type_key_custom_keeps_top_level_type_reserved_for_fields() {
+        let mut cfg = with_type_key("metadata.type");
+        cfg.node_types[0].title_key = Some("type".into());
+        assert!(matches!(
+            cfg.validate().unwrap_err(),
+            ConfigError::InvalidFrontmatterField { .. }
+        ));
     }
 
     #[test]

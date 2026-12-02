@@ -12,7 +12,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use gitnodes_domain::{BrainConfig, EdgeKind, split_frontmatter};
+use gitnodes_domain::{BrainConfig, EdgeKind, get_path_in_mapping, split_frontmatter};
 use gitnodes_graph::{
     LinkForm, Parsed, RawFile, WikiIndex, WikiResolution, is_included_md, parse_file,
 };
@@ -189,13 +189,14 @@ fn validate_file(
         }
     };
 
-    let type_value = frontmatter.get(Value::String("type".to_string()));
+    let type_value = get_path_in_mapping(&frontmatter, &config.type_key);
+    let type_missing_message = format!("`{}` must be a non-empty string", config.type_key);
     let Some(node_type) = type_value.and_then(Value::as_str).map(str::trim) else {
         report.push(
             DiagnosticSeverity::Error,
             "type_missing",
             Some(&file.path),
-            "`type` must be a non-empty string",
+            type_missing_message,
         );
         return;
     };
@@ -204,7 +205,7 @@ fn validate_file(
             DiagnosticSeverity::Error,
             "type_missing",
             Some(&file.path),
-            "`type` must be a non-empty string",
+            type_missing_message,
         );
         return;
     }
@@ -393,6 +394,66 @@ mod tests {
         assert_eq!(report.nodes_valid, 0);
         assert_eq!(report.errors, 2);
         assert_eq!(report.warnings, 2);
+    }
+
+    fn nested_key_config() -> BrainConfig {
+        BrainConfig {
+            type_key: "metadata.type".to_string(),
+            ..BrainConfig::default()
+        }
+    }
+
+    #[test]
+    fn nested_type_key_makes_nodes_valid_without_type_missing() {
+        let files = vec![file(
+            "concepts/one.md",
+            "---\nname: one\nmetadata:\n  type: concept\n---\nbody",
+        )];
+
+        let report = validate_raw_files(&nested_key_config(), &files);
+        assert_eq!(report.nodes_valid, 1);
+        assert_eq!(report.errors, 0);
+        assert!(
+            report.diagnostics.iter().all(|d| d.code != "type_missing"),
+            "{:?}",
+            report.diagnostics
+        );
+    }
+
+    #[test]
+    fn type_missing_names_the_configured_key_and_ignores_top_level_type() {
+        let files = vec![
+            file("concepts/top.md", "---\ntype: concept\n---\n"),
+            file("concepts/empty.md", "---\nmetadata:\n  type: ''\n---\n"),
+            file("concepts/text.md", "---\nmetadata: text\n---\n"),
+        ];
+
+        let report = validate_raw_files(&nested_key_config(), &files);
+        assert_eq!(report.nodes_valid, 0);
+        assert_eq!(report.errors, 3);
+        let missing: Vec<_> = report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.code == "type_missing")
+            .collect();
+        assert_eq!(missing.len(), 3);
+        for diagnostic in missing {
+            assert_eq!(
+                diagnostic.message,
+                "`metadata.type` must be a non-empty string"
+            );
+        }
+    }
+
+    #[test]
+    fn type_missing_message_is_unchanged_for_the_default_key() {
+        let files = vec![file("concepts/no-type.md", "---\ntopic: Missing\n---\n")];
+        let report = validate_raw_files(&BrainConfig::default(), &files);
+        assert_eq!(report.diagnostics[0].code, "type_missing");
+        assert_eq!(
+            report.diagnostics[0].message,
+            "`type` must be a non-empty string"
+        );
     }
 
     #[test]

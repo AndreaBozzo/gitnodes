@@ -1693,6 +1693,7 @@ mod tests {
             default_type: "note".to_string(),
             label_taxonomy: Vec::new(),
             views: Vec::new(),
+            type_key: "type".to_string(),
         }
     }
 

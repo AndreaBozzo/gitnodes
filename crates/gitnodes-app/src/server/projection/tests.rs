@@ -188,6 +188,79 @@ node_types:
 }
 
 #[tokio::test]
+async fn snapshot_reads_node_and_work_item_types_from_configured_type_key() {
+    let pool = test_pool().await;
+    let config = BrainConfig::parse(
+        r##"
+type_key: metadata.type
+default_type: task
+node_types:
+  - name: task
+    label: Task
+    directory: tasks
+    accent: "#fb7185"
+    title_key: topic
+    work_item_kind: task
+  - name: reference
+    label: Reference
+    directory: refs
+    accent: "#38bdf8"
+"##,
+    )
+    .unwrap();
+
+    let snapshot = ProjectionSnapshot::from_raw_files(
+        &[
+            raw(
+                "tasks/nested.md",
+                "sha-task",
+                "---\nmetadata:\n  type: task\ntopic: Nested task\nbrain_id: task-nested-1\nstate: todo\n---\nbody\n",
+            ),
+            raw(
+                "refs/ref.md",
+                "sha-ref",
+                "---\nname: ref\nmetadata:\n  type: reference\n---\n# Ref\nbody\n",
+            ),
+            raw(
+                "tasks/top-level.md",
+                "sha-top",
+                "---\ntype: task\ntopic: Top level\nbrain_id: task-top-1\n---\nbody\n",
+            ),
+        ],
+        &config,
+    );
+
+    let target_id = ensure_target_id(&pool, &target("org", "repo-type-key", "main"))
+        .await
+        .unwrap();
+    persist_snapshot(&pool, target_id, &snapshot, "test-type-key")
+        .await
+        .unwrap();
+
+    let nodes: Vec<(String, String)> =
+        sqlx::query_as("SELECT path, node_type FROM nodes WHERE target_id = ? ORDER BY path")
+            .bind(target_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        nodes,
+        vec![
+            ("refs/ref.md".to_string(), "reference".to_string()),
+            ("tasks/nested.md".to_string(), "task".to_string()),
+        ]
+    );
+
+    let items: Vec<(String,)> =
+        sqlx::query_as("SELECT brain_id FROM work_items WHERE target_id = ?")
+            .bind(target_id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(items, vec![("task-nested-1".to_string(),)]);
+}
+
+#[tokio::test]
 async fn load_work_item_by_path_reads_projected_binding() {
     let pool = test_pool().await;
     let config = BrainConfig::parse(

@@ -35,7 +35,7 @@ node_types:
 
 | Field | Meaning |
 |---|---|
-| `name` | Canonical value stored in note frontmatter as `type:`. |
+| `name` | Canonical value stored in note frontmatter under the type key (`type:` by default, see below). |
 | `label` | Human-readable UI label. |
 | `directory` | Repository directory for this type; empty for virtual types. |
 | `accent` | Required `#RRGGBB` graph/UI color. |
@@ -54,6 +54,43 @@ After changing the taxonomy in a local brain, regenerate its agent instructions:
 ```bash
 gitnodes agents .
 ```
+
+### Where the node type lives
+
+A note becomes a node when its frontmatter holds a string at the type key. The
+default key is the top-level `type`. A brain whose notes keep the type
+elsewhere sets `type_key` to a dotted path:
+
+```yaml
+type_key: metadata.type
+```
+
+```markdown
+---
+name: release-checklist
+metadata:
+  type: reference
+---
+```
+
+- Every reader and writer uses the key: the graph, search and MCP tools,
+  `gitnodes doctor`, the editor prefill, and saves from the UI. A save sets the
+  type at the key, keeps the other keys under the same parent, and adds no
+  top-level `type`.
+- With `type_key` set to something else, a top-level `type` is not read. A note
+  has one source for its type.
+- The editor does not offer the first segment of the key as a free field.
+- Saving over a parent that is not a mapping (`metadata: text`) fails and
+  leaves the file as it is.
+- `type_key` must not be empty, have an empty segment or a segment with
+  surrounding whitespace, start with `author` or `tags`, or start with a key
+  that a node type uses as `title_key`, `date_create_field`,
+  `date_update_field` or a `link_fields` field. An invalid key is a config
+  error.
+- A top-level `type` stays reserved: no node type may use it as `title_key` or
+  as a date field, even when `type_key` points elsewhere.
+- `doctor` names the configured key in its `type_missing` message, and the
+  generated `AGENTS.md` shows the key in its frontmatter example.
 
 ## Notes and links
 

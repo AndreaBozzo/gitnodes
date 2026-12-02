@@ -17,6 +17,12 @@ versioning once public releases begin.
 - Renaming a note rewrites the wikilinks that point at it, as it already did for
   markdown links. The label and heading are kept, and the path form is used
   when the new file name would be ambiguous.
+- Optional `type_key` in `.gitnodes.yml`: a dotted path to the frontmatter key
+  that holds the node type (for example `metadata.type`). The graph, search,
+  MCP tools, `gitnodes doctor`, the editor and UI saves all use it, so a folder
+  whose notes keep the type under another key can be adopted without editing the
+  notes. Without `type_key` nothing changes. See
+  [Configuration](docs/guides/CONFIGURATION.md#where-the-node-type-lives).
 
 ## 0.2.0 — 2026-08-29
 

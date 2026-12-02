@@ -336,7 +336,7 @@ pub async fn save_brain_file(payload: BrainFilePayload) -> Result<WriteResult, A
     let related_section = build_related_section(&file_path, &payload.related);
     let body_without_related = strip_related_section(&payload.body);
 
-    let frontmatter = merge_frontmatter(&payload, &user, &config);
+    let frontmatter = merge_frontmatter(&payload, &user, &config).map_err(sfe)?;
     limits::check_len("Frontmatter", &frontmatter, limits::MAX_FRONTMATTER_BYTES).map_err(sfe)?;
 
     let markdown = format!(
@@ -574,12 +574,12 @@ pub(super) fn merge_frontmatter(
     payload: &BrainFilePayload,
     author: &str,
     config: &BrainConfig,
-) -> String {
+) -> Result<String, gitnodes_domain::BrainError> {
     use rand::{Rng, distributions::Alphanumeric};
     use serde_yaml::Value;
 
     if config.synthetic_tag_spec().map(|s| s.name.as_str()) == Some(payload.node_type.as_str()) {
-        return String::new();
+        return Ok(String::new());
     }
 
     let date = today_iso();
@@ -593,8 +593,11 @@ pub(super) fn merge_frontmatter(
         .clone()
         .unwrap_or_else(|| spec.frontmatter_seed.clone());
 
-    // Form-authoritative fields: always overwrite.
-    map.insert("type".into(), Value::String(spec.name.clone()));
+    // Form-authoritative fields: always overwrite. The type goes to the
+    // configured `type_key`; a parent of that path that is not a mapping aborts
+    // the save, so no value is overwritten and no file loses its frontmatter.
+    gitnodes_domain::set_path_in_map(&mut map, &config.type_key, Value::String(spec.name.clone()))
+        .map_err(|error| gitnodes_domain::BrainError::parse(error.to_string()))?;
     map.insert("author".into(), Value::String(author.to_string()));
     map.insert(
         "tags".into(),
@@ -639,10 +642,10 @@ pub(super) fn merge_frontmatter(
         }
     }
 
-    match serde_yaml::to_string(&map) {
+    Ok(match serde_yaml::to_string(&map) {
         Ok(yaml) => format!("---\n{}---\n", yaml),
         Err(_) => String::new(),
-    }
+    })
 }
 
 #[cfg(all(test, feature = "ssr"))]
@@ -683,7 +686,7 @@ mod merge_frontmatter_tests {
         let mut payload = base_payload("adr".to_string());
         payload.preserved_frontmatter = Some(preserved);
 
-        let out = merge_frontmatter(&payload, "bob", &BrainConfig::default());
+        let out = merge_frontmatter(&payload, "bob", &BrainConfig::default()).unwrap();
         assert!(out.contains("status: accepted"), "out was: {out}");
         assert!(out.contains("date: 2026-03-01"), "out was: {out}");
         assert!(out.contains("author: bob"), "out was: {out}");
@@ -695,7 +698,7 @@ mod merge_frontmatter_tests {
         let mut payload = base_payload("adr".to_string());
         payload.path = None;
         payload.sha = None;
-        let out = merge_frontmatter(&payload, "alice", &BrainConfig::default());
+        let out = merge_frontmatter(&payload, "alice", &BrainConfig::default()).unwrap();
         assert!(out.contains("type: adr"));
         assert!(out.contains("status: draft"));
         assert!(out.starts_with("---\n"));
@@ -714,7 +717,7 @@ mod merge_frontmatter_tests {
         );
         payload.preserved_frontmatter = Some(preserved);
 
-        let out = merge_frontmatter(&payload, "alice", &BrainConfig::default());
+        let out = merge_frontmatter(&payload, "alice", &BrainConfig::default()).unwrap();
         assert!(out.contains("status: accepted"), "out was: {out}");
         assert!(out.contains("date:"), "out was: {out}");
     }
@@ -723,7 +726,7 @@ mod merge_frontmatter_tests {
     fn tag_type_emits_empty() {
         let payload = base_payload("tag".to_string());
         assert_eq!(
-            merge_frontmatter(&payload, "x", &BrainConfig::default()),
+            merge_frontmatter(&payload, "x", &BrainConfig::default()).unwrap(),
             ""
         );
     }
@@ -753,7 +756,7 @@ mod merge_frontmatter_tests {
         payload.title = "Il Mio Articolo".into();
         payload.path = None;
         payload.sha = None;
-        let out = merge_frontmatter(&payload, "me", &cfg);
+        let out = merge_frontmatter(&payload, "me", &cfg).unwrap();
         assert!(out.contains("titolo: Il Mio Articolo"), "out was: {out}");
         assert!(out.contains("creato_il:"), "out was: {out}");
         assert!(
@@ -765,7 +768,7 @@ mod merge_frontmatter_tests {
         let mut payload = base_payload("articolo".to_string());
         payload.title = "Il Mio Articolo".into();
         payload.preserved_frontmatter = Some(BTreeMap::new());
-        let out = merge_frontmatter(&payload, "me", &cfg);
+        let out = merge_frontmatter(&payload, "me", &cfg).unwrap();
         assert!(out.contains("titolo: Il Mio Articolo"));
         assert!(out.contains("aggiornato_il:"), "out was: {out}");
         assert!(
@@ -786,11 +789,141 @@ mod merge_frontmatter_tests {
         payload.preserved_frontmatter = Some(preserved);
         payload.tags = vec!["new".into()];
 
-        let out = merge_frontmatter(&payload, "bob", &BrainConfig::default());
+        let out = merge_frontmatter(&payload, "bob", &BrainConfig::default()).unwrap();
         assert!(out.contains("author: bob"));
         assert!(out.contains("- new"));
         assert!(!out.contains("old"));
         assert!(!out.contains("stale"));
+    }
+
+    fn nested_key_config() -> BrainConfig {
+        BrainConfig {
+            type_key: "metadata.type".into(),
+            ..BrainConfig::default()
+        }
+    }
+
+    fn parse_front(out: &str) -> serde_yaml::Value {
+        let (front, _) = gitnodes_domain::split_frontmatter(out);
+        serde_yaml::from_str(front).unwrap()
+    }
+
+    fn yaml_str(value: &serde_yaml::Value, path: &str) -> Option<String> {
+        let map = value.as_mapping()?;
+        gitnodes_domain::get_path_in_mapping(map, path)
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+    }
+
+    #[test]
+    fn default_key_output_bytes_are_unchanged() {
+        use gitnodes_domain::NodeTypeSpec;
+        let mut cfg = BrainConfig::default();
+        cfg.node_types.push(NodeTypeSpec {
+            name: "plain".into(),
+            label: "Plain".into(),
+            directory: "plain".into(),
+            accent: "#abcdef".into(),
+            template_filename: None,
+            creatable: true,
+            frontmatter_seed: BTreeMap::new(),
+            title_key: Some("topic".into()),
+            date_create_field: None,
+            date_update_field: None,
+            body_label: None,
+            work_item_kind: None,
+            link_fields: BTreeMap::new(),
+        });
+        let payload = base_payload("plain".to_string());
+        let out = merge_frontmatter(&payload, "alice", &cfg).unwrap();
+        assert_eq!(
+            out,
+            "---\nauthor: alice\ntags:\n- x\ntopic: T\ntype: plain\n---\n"
+        );
+    }
+
+    #[test]
+    fn nested_key_update_keeps_siblings_and_adds_no_top_level_type() {
+        let preserved: BTreeMap<String, serde_yaml::Value> =
+            serde_yaml::from_str("name: rc\nmetadata:\n  type: stale\n  owner: me\n").unwrap();
+        let mut payload = base_payload("adr".to_string());
+        payload.preserved_frontmatter = Some(preserved);
+        let out = merge_frontmatter(&payload, "bob", &nested_key_config()).unwrap();
+        let front = parse_front(&out);
+        assert_eq!(yaml_str(&front, "metadata.type").as_deref(), Some("adr"));
+        assert_eq!(yaml_str(&front, "metadata.owner").as_deref(), Some("me"));
+        assert_eq!(yaml_str(&front, "name").as_deref(), Some("rc"));
+        assert!(front.get("type").is_none(), "top-level type added: {out}");
+    }
+
+    #[test]
+    fn nested_key_create_writes_type_at_the_key() {
+        let mut payload = base_payload("adr".to_string());
+        payload.path = None;
+        payload.sha = None;
+        let out = merge_frontmatter(&payload, "alice", &nested_key_config()).unwrap();
+        let front = parse_front(&out);
+        assert_eq!(yaml_str(&front, "metadata.type").as_deref(), Some("adr"));
+        assert!(front.get("type").is_none(), "top-level type added: {out}");
+        // The seed of the type still applies.
+        assert_eq!(yaml_str(&front, "status").as_deref(), Some("draft"));
+    }
+
+    #[test]
+    fn nested_key_create_merges_into_a_seeded_parent_mapping() {
+        let mut cfg = nested_key_config();
+        let adr = cfg.node_types.iter_mut().find(|s| s.name == "adr").unwrap();
+        adr.frontmatter_seed =
+            serde_yaml::from_str("metadata:\n  owner: x\n  type: seeded\n").unwrap();
+        let mut payload = base_payload("adr".to_string());
+        payload.path = None;
+        payload.sha = None;
+        let out = merge_frontmatter(&payload, "alice", &cfg).unwrap();
+        let front = parse_front(&out);
+        assert_eq!(yaml_str(&front, "metadata.owner").as_deref(), Some("x"));
+        assert_eq!(
+            yaml_str(&front, "metadata.type").as_deref(),
+            Some("adr"),
+            "a seed at the type path must not win over the form's type: {out}"
+        );
+    }
+
+    #[test]
+    fn nested_key_over_a_parent_that_is_not_a_mapping_is_an_error() {
+        let preserved: BTreeMap<String, serde_yaml::Value> =
+            serde_yaml::from_str("metadata: text\n").unwrap();
+        let mut payload = base_payload("adr".to_string());
+        payload.preserved_frontmatter = Some(preserved);
+        let err = merge_frontmatter(&payload, "bob", &nested_key_config()).unwrap_err();
+        assert!(err.to_string().contains("not a mapping"), "{err}");
+
+        // The same through a seed on create.
+        let mut cfg = nested_key_config();
+        let adr = cfg.node_types.iter_mut().find(|s| s.name == "adr").unwrap();
+        adr.frontmatter_seed = serde_yaml::from_str("metadata: text\n").unwrap();
+        let mut payload = base_payload("adr".to_string());
+        payload.path = None;
+        payload.sha = None;
+        assert!(merge_frontmatter(&payload, "bob", &cfg).is_err());
+    }
+
+    #[test]
+    fn nested_key_leaves_a_nested_parent_untouched_apart_from_the_type() {
+        let preserved: BTreeMap<String, serde_yaml::Value> = serde_yaml::from_str(
+            "metadata:\n  type: stale\n  owner: me\n  extra:\n    deep: [1, 2]\n    flag: true\n",
+        )
+        .unwrap();
+        let before = preserved["metadata"].clone();
+        let mut payload = base_payload("adr".to_string());
+        payload.preserved_frontmatter = Some(preserved);
+        let out = merge_frontmatter(&payload, "bob", &nested_key_config()).unwrap();
+        let front = parse_front(&out);
+        let mut expected = before;
+        expected
+            .as_mapping_mut()
+            .unwrap()
+            .insert("type".into(), "adr".into());
+        assert_eq!(front.get("metadata"), Some(&expected));
     }
 
     #[test]
@@ -817,7 +950,7 @@ mod merge_frontmatter_tests {
         let mut payload = base_payload("task".to_string());
         payload.path = None;
         payload.sha = None;
-        let out = merge_frontmatter(&payload, "alice", &cfg);
+        let out = merge_frontmatter(&payload, "alice", &cfg).unwrap();
         assert!(out.contains("type: task"), "out was: {out}");
         assert!(out.contains("brain_id: task-"), "out was: {out}");
         assert!(out.contains("date_created:"), "out was: {out}");
@@ -851,7 +984,7 @@ mod merge_frontmatter_tests {
             serde_yaml::Value::String("task-existing-123".into()),
         );
         payload.preserved_frontmatter = Some(preserved);
-        let out = merge_frontmatter(&payload, "alice", &cfg);
+        let out = merge_frontmatter(&payload, "alice", &cfg).unwrap();
         assert!(
             out.contains("brain_id: task-existing-123"),
             "out was: {out}"

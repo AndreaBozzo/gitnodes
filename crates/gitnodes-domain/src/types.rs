@@ -131,7 +131,9 @@ impl EditPrefill {
             }
         }
 
-        if let Some(v) = out.frontmatter.get("type").and_then(|v| v.as_str()) {
+        if let Some(v) = crate::frontmatter::get_path_in_map(&out.frontmatter, &config.type_key)
+            .and_then(|v| v.as_str())
+        {
             out.node_type = Some(v.to_string());
         }
         // Title key is per-type (declared in NodeTypeSpec). Custom types that
@@ -271,6 +273,42 @@ mod tests {
         assert_eq!(p.node_type, Some("adr".to_string()));
         assert_eq!(p.tags, vec!["a", "b", "c"]);
         assert_eq!(p.body, "body\n");
+    }
+
+    #[test]
+    fn prefill_reads_type_from_configured_key() {
+        let cfg = BrainConfig {
+            type_key: "metadata.type".into(),
+            ..Default::default()
+        };
+        let raw = "---
+name: x
+metadata:
+  type: adr
+  owner: me
+---
+body
+";
+        let p = EditPrefill::from_raw("adrs/x.md", "sha", raw, &cfg);
+        assert_eq!(p.node_type, Some("adr".to_string()));
+        assert!(p.frontmatter.contains_key("metadata"));
+    }
+
+    #[test]
+    fn prefill_ignores_top_level_type_when_key_is_configured() {
+        let cfg = BrainConfig {
+            type_key: "metadata.type".into(),
+            ..Default::default()
+        };
+        let raw = "---
+type: adr
+metadata:
+  owner: me
+---
+body
+";
+        let p = EditPrefill::from_raw("adrs/x.md", "sha", raw, &cfg);
+        assert_eq!(p.node_type, None);
     }
 
     #[test]

@@ -123,6 +123,33 @@ fn agent_mcp_path(root: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// How `AGENTS.md` names the type key: `type:` for the default, the dotted path
+/// otherwise (`metadata.type`).
+fn type_key_label(type_key: &str) -> String {
+    if type_key == gitnodes_domain::DEFAULT_TYPE_KEY {
+        "type:".to_string()
+    } else {
+        type_key.to_string()
+    }
+}
+
+/// The frontmatter line(s) that carry the type in the `AGENTS.md` example, one
+/// nested mapping level per dotted segment.
+fn type_key_yaml_lines(type_key: &str) -> String {
+    let mut out = String::new();
+    let segments: Vec<&str> = type_key.split('.').collect();
+    for (depth, segment) in segments.iter().enumerate() {
+        out.push_str(&"  ".repeat(depth));
+        out.push_str(segment);
+        out.push(':');
+        if depth + 1 == segments.len() {
+            out.push_str(" <one of the types above>");
+        }
+        out.push('\n');
+    }
+    out
+}
+
 pub fn render_agents_md(cfg: &gitnodes_domain::BrainConfig, root: &Path) -> String {
     use std::fmt::Write as _;
     let mut s = String::new();
@@ -137,10 +164,13 @@ pull requests.\n\n\
 > Generated from `.gitnodes.yml` by `gitnodes agents`. Re-run it after changing the config.\n\n",
     );
 
-    s.push_str(
+    let type_key = cfg.type_key.as_str();
+    let _ = write!(
+        s,
         "## Node types\n\n\
-Each note declares a `type:` in its frontmatter; that decides which folder it belongs in \
+Each note declares a `{}` in its frontmatter; that decides which folder it belongs in \
 and how it is styled.\n\n",
+        type_key_label(type_key)
     );
     for t in &cfg.node_types {
         // Skip virtual types (e.g. `tag`) that have no directory of their own.
@@ -171,19 +201,22 @@ and how it is styled.\n\n",
         cfg.default_type
     );
 
-    s.push_str(
+    let _ = write!(
+        s,
         "## Frontmatter\n\n\
 Every note begins with a fenced YAML block:\n\n\
 ```yaml\n\
 ---\n\
-type: <one of the types above>\n\
+{}\
 # put the human title under that type's title key (e.g. topic: or name:)\n\
 tags: [optional, tags]\n\
 ---\n\
 ```\n\n\
-- `type:` must match a node type above.\n\
+- `{}` must match a node type above.\n\
 - Unknown keys are preserved untouched on save — safe to add custom fields.\n\
 - A malformed YAML block blocks saving, so keep it valid.\n\n",
+        type_key_yaml_lines(type_key),
+        type_key_label(type_key)
     );
 
     s.push_str(
@@ -200,12 +233,14 @@ is the path or slug of another note).\n\
 - Shared `tags:` cluster related notes in the graph.\n\n",
     );
 
-    s.push_str(
+    let _ = write!(
+        s,
         "## Adding a note\n\n\
-1. Pick the right `type` and create the file in that type's directory.\n\
+1. Pick the right `{}` and create the file in that type's directory.\n\
 2. Write valid frontmatter (type + title + any seed fields), then the body in markdown.\n\
 3. Link it to related notes with standard markdown links.\n\
 4. Commit. The graph rebuilds from the repository.\n",
+        type_key
     );
 
     s.push_str(
@@ -1008,6 +1043,31 @@ mod tests {
             "claude mcp add gitnodes -- gitnodes mcp \"{repo_path}\""
         )));
         assert!(md.contains(&format!("\"args\": [\"mcp\", \"{repo_path}\"]")));
+    }
+
+    #[test]
+    fn agents_md_default_type_key_wording_is_unchanged() {
+        let md = render_agents_md(&gitnodes_domain::BrainConfig::default(), Path::new("/b"));
+        assert!(md.contains("Each note declares a `type:` in its frontmatter; that decides"));
+        assert!(md.contains("---\ntype: <one of the types above>\n# put the human title"));
+        assert!(md.contains("- `type:` must match a node type above.\n"));
+        assert!(md.contains("1. Pick the right `type` and create the file"));
+    }
+
+    #[test]
+    fn agents_md_names_the_configured_type_key() {
+        let cfg = gitnodes_domain::BrainConfig {
+            type_key: "metadata.type".into(),
+            ..Default::default()
+        };
+        let md = render_agents_md(&cfg, Path::new("/b"));
+        assert!(md.contains("Each note declares a `metadata.type` in its frontmatter"));
+        assert!(
+            md.contains("---\nmetadata:\n  type: <one of the types above>\n# put the human title")
+        );
+        assert!(md.contains("- `metadata.type` must match a node type above.\n"));
+        assert!(md.contains("1. Pick the right `metadata.type` and create the file"));
+        assert!(!md.contains("\ntype: <one of the types above>"));
     }
 
     #[test]

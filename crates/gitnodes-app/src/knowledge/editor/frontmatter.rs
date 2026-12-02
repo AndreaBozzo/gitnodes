@@ -30,6 +30,9 @@ pub(super) fn frontmatter_string_fields(
         "author".to_string(),
         "tags".to_string(),
     ]);
+    // The first segment of a dotted `type_key` holds the type; the form owns it.
+    // A top-level `type` stays managed even when the key is elsewhere.
+    managed.insert(config.type_key_root().to_string());
     if let Some(key) = spec.title_key.as_deref() {
         managed.insert(key.to_string());
     }
@@ -271,5 +274,35 @@ mod tests {
         );
         assert!(!fields.contains_key("author"));
         assert_eq!(fields.get("status").map(String::as_str), Some("accepted"));
+    }
+
+    #[test]
+    fn frontmatter_string_fields_hides_the_configured_type_key_root() {
+        let config = gitnodes_domain::BrainConfig {
+            type_key: "metadata.type".into(),
+            ..Default::default()
+        };
+        let mut frontmatter = BTreeMap::new();
+        frontmatter.insert("metadata".into(), serde_yaml::Value::String("text".into()));
+        frontmatter.insert("type".into(), serde_yaml::Value::String("adr".into()));
+        frontmatter.insert("owner".into(), serde_yaml::Value::String("me".into()));
+        let fields = frontmatter_string_fields(&config, "adr", Some(&frontmatter));
+        assert!(!fields.contains_key("metadata"), "{fields:?}");
+        assert!(!fields.contains_key("type"), "{fields:?}");
+        assert_eq!(fields.get("owner").map(String::as_str), Some("me"));
+    }
+
+    #[test]
+    fn frontmatter_string_fields_default_key_offers_the_same_fields() {
+        let mut frontmatter = BTreeMap::new();
+        frontmatter.insert("type".into(), serde_yaml::Value::String("adr".into()));
+        frontmatter.insert("metadata".into(), serde_yaml::Value::String("kept".into()));
+        let fields = frontmatter_string_fields(
+            &gitnodes_domain::BrainConfig::default(),
+            "adr",
+            Some(&frontmatter),
+        );
+        assert!(!fields.contains_key("type"));
+        assert_eq!(fields.get("metadata").map(String::as_str), Some("kept"));
     }
 }
