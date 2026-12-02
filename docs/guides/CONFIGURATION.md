@@ -77,11 +77,23 @@ See [Graph browser](../projects/graph-browser.md).
 GitNodes builds edges from:
 
 - standard relative markdown links in the body;
+- `[[wikilinks]]` in the body;
 - fields configured under `link_fields`;
 - shared tags.
 
-Wikilinks such as `[[other note]]` are not parsed. Unresolved typed links are
-ignored so future relationships can be drafted without breaking the graph.
+A wikilink is `[[target]]`, `[[target|label]]`, `[[target#heading]]` or
+`[[target#heading|label]]`; the label and heading do not change the edge. The
+target is a path from the brain root (`concepts/other-note`, with or without
+`.md`), or else a file name without its directory, matched ignoring case
+anywhere in the brain. A file name shared by several notes is ambiguous and
+makes no edge; write the path to pick one. Wikilinks inside code blocks or
+inline code, and embeds such as `![[image.png]]`, are ignored. Only notes that
+appear in the graph can be targets.
+
+Unresolved typed links are ignored so future relationships can be drafted
+without breaking the graph. A markdown link or wikilink that points nowhere,
+and an ambiguous wikilink, make no edge and are listed by `gitnodes doctor` and
+the `validate_brain` MCP tool.
 
 Unknown frontmatter fields are preserved semantically on UI save, but YAML
 comments, key order, and quoting style are not preserved. Malformed frontmatter

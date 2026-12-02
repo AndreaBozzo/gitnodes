@@ -13,7 +13,9 @@ use std::{
 };
 
 use gitnodes_domain::{BrainConfig, EdgeKind, split_frontmatter};
-use gitnodes_graph::{RawFile, parse_file};
+use gitnodes_graph::{
+    LinkForm, Parsed, RawFile, WikiIndex, WikiResolution, is_included_md, parse_file,
+};
 use serde::Serialize;
 use serde_yaml::Value;
 
@@ -92,9 +94,22 @@ pub fn validate_raw_files(config: &BrainConfig, files: &[RawFile]) -> Validation
         ..ValidationReport::default()
     };
     let paths: HashSet<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    // Wikilinks resolve against the notes that become graph nodes, the same
+    // set the graph build and the backlink projection use.
+    let parsed: Vec<Option<Parsed>> = files
+        .iter()
+        .map(|file| parse_file(&file.content, &file.path, &file.sha, config))
+        .collect();
+    let wiki_index = WikiIndex::new(
+        files
+            .iter()
+            .zip(&parsed)
+            .filter(|(file, parsed)| parsed.is_some() && is_included_md(&file.path))
+            .map(|(file, _)| file.path.as_str()),
+    );
 
-    for file in files {
-        validate_file(config, file, &paths, &mut report);
+    for (file, parsed) in files.iter().zip(parsed) {
+        validate_file(config, file, parsed, &paths, &wiki_index, &mut report);
     }
 
     if files.is_empty() {
@@ -119,7 +134,9 @@ pub fn validate_raw_files(config: &BrainConfig, files: &[RawFile]) -> Validation
 fn validate_file(
     config: &BrainConfig,
     file: &RawFile,
+    parsed: Option<Parsed>,
     paths: &HashSet<&str>,
+    wiki_index: &WikiIndex,
     report: &mut ValidationReport,
 ) {
     let starts_frontmatter =
@@ -226,7 +243,7 @@ fn validate_file(
         );
     }
 
-    let Some(parsed) = parse_file(&file.content, &file.path, &file.sha, config) else {
+    let Some(parsed) = parsed else {
         report.push(
             DiagnosticSeverity::Error,
             "node_unparseable",
@@ -240,7 +257,41 @@ fn validate_file(
     let from_dir = Path::new(&file.path)
         .parent()
         .unwrap_or_else(|| Path::new(""));
+    let mut reported_wikilinks: HashSet<String> = HashSet::new();
     for link in parsed.links {
+        if link.form == LinkForm::Wiki {
+            match wiki_index.resolve(&link.target) {
+                WikiResolution::Found(_) => {}
+                WikiResolution::Missing => {
+                    if reported_wikilinks.insert(link.target.clone()) {
+                        report.push(
+                            DiagnosticSeverity::Warning,
+                            "link_unresolved",
+                            Some(&file.path),
+                            format!(
+                                "body wikilink target `{}` does not match any note",
+                                link.target
+                            ),
+                        );
+                    }
+                }
+                WikiResolution::Ambiguous(candidates) => {
+                    if reported_wikilinks.insert(link.target.clone()) {
+                        report.push(
+                            DiagnosticSeverity::Warning,
+                            "link_ambiguous",
+                            Some(&file.path),
+                            format!(
+                                "body wikilink target `{}` matches several notes: {}; use the path form to pick one",
+                                link.target,
+                                candidates.join(", ")
+                            ),
+                        );
+                    }
+                }
+            }
+            continue;
+        }
         let target = match &link.kind {
             EdgeKind::Body => normalize_link(from_dir, &link.target),
             EdgeKind::Frontmatter(_) | EdgeKind::Tag => Some(link.target.clone()),
@@ -360,5 +411,133 @@ mod tests {
         assert!(codes.contains(&"type_directory_mismatch"));
         assert!(codes.contains(&"type_unknown"));
         assert!(codes.contains(&"tags_invalid"));
+    }
+
+    fn note(path: &str, body: &str) -> RawFile {
+        file(
+            path,
+            &format!("---\ntype: concept\ntopic: T\n---\n{body}\n"),
+        )
+    }
+
+    /// `(code, message)` of every link diagnostic raised against `path`.
+    fn diagnostics_for(report: &ValidationReport, path: &str) -> Vec<(&'static str, String)> {
+        report
+            .diagnostics
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.path.as_deref() == Some(path) && diagnostic.code.starts_with("link_")
+            })
+            .map(|diagnostic| (diagnostic.code, diagnostic.message.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn wikilink_to_a_note_raises_no_diagnostic() {
+        let files = vec![
+            note(
+                "concepts/a.md",
+                "[[b]] [[B#h|label]] [[adrs/c]] [[adrs/c.md]]",
+            ),
+            note("deep/b.md", "x"),
+            note("adrs/c.md", "x"),
+        ];
+        let report = validate_raw_files(&BrainConfig::default(), &files);
+        assert!(diagnostics_for(&report, "concepts/a.md").is_empty());
+    }
+
+    #[test]
+    fn wikilink_to_a_missing_note_is_link_unresolved() {
+        let files = vec![note("concepts/a.md", "[[nowhere]] and [[dir/nowhere]]")];
+        let report = validate_raw_files(&BrainConfig::default(), &files);
+        let found = diagnostics_for(&report, "concepts/a.md");
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|(code, _)| *code == "link_unresolved"));
+        assert!(found[0].1.contains("nowhere"));
+        assert_eq!(report.warnings, 2);
+        assert_eq!(report.errors, 0);
+    }
+
+    #[test]
+    fn wikilink_to_an_ambiguous_stem_is_link_ambiguous_and_names_candidates() {
+        let files = vec![
+            note("concepts/a.md", "[[dup]]"),
+            note("x/dup.md", "1"),
+            note("y/Dup.md", "2"),
+        ];
+        let report = validate_raw_files(&BrainConfig::default(), &files);
+        let found = diagnostics_for(&report, "concepts/a.md");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, "link_ambiguous");
+        assert!(found[0].1.contains("x/dup.md"));
+        assert!(found[0].1.contains("y/Dup.md"));
+    }
+
+    #[test]
+    fn wikilink_self_link_and_heading_link_raise_nothing() {
+        let files = vec![note("concepts/a.md", "[[a]] [[a#h]] [[#h]] [[concepts/a]]")];
+        let report = validate_raw_files(&BrainConfig::default(), &files);
+        assert!(diagnostics_for(&report, "concepts/a.md").is_empty());
+    }
+
+    #[test]
+    fn markdown_link_with_bracketed_text_raises_nothing() {
+        let files = vec![note("concepts/a.md", "[[1]](https://example.com)")];
+        let report = validate_raw_files(&BrainConfig::default(), &files);
+        assert!(diagnostics_for(&report, "concepts/a.md").is_empty());
+    }
+
+    #[test]
+    fn wikilink_in_code_or_embed_raises_nothing() {
+        let files = vec![note(
+            "concepts/a.md",
+            "```\n[[nowhere]]\n```\n`[[nowhere]]` ![[nowhere.png]]\n\n    [[nowhere]]\n",
+        )];
+        let report = validate_raw_files(&BrainConfig::default(), &files);
+        assert!(diagnostics_for(&report, "concepts/a.md").is_empty());
+    }
+
+    #[test]
+    fn wikilink_candidates_match_the_graph_nodes() {
+        // README, templates and untyped notes are not nodes, so a wikilink
+        // to them has no edge and must be reported.
+        let files = vec![
+            note("concepts/a.md", "[[readme]] [[tmpl]] [[untyped]]"),
+            note("README.md", "x"),
+            note("templates/tmpl.md", "x"),
+            file("concepts/untyped.md", "# no frontmatter\n"),
+        ];
+        let report = validate_raw_files(&BrainConfig::default(), &files);
+        let found = diagnostics_for(&report, "concepts/a.md");
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.iter().all(|(code, _)| *code == "link_unresolved"));
+    }
+
+    #[test]
+    fn wikilink_target_is_reported_once_per_note() {
+        let files = vec![note("concepts/a.md", "[[nowhere]] [[nowhere|again]]")];
+        let report = validate_raw_files(&BrainConfig::default(), &files);
+        assert_eq!(diagnostics_for(&report, "concepts/a.md").len(), 1);
+    }
+
+    #[test]
+    fn wikilink_diagnostics_agree_with_graph_edges() {
+        let files = vec![
+            note(
+                "concepts/a.md",
+                "[[ok]] [[ok2|x]] [[dup]] [[gone]] [[a]] [[#h]]",
+            ),
+            note("deep/ok.md", "x"),
+            note("deep/ok2.md", "x"),
+            note("x/dup.md", "x"),
+            note("y/dup.md", "x"),
+        ];
+        let config = BrainConfig::default();
+        let report = validate_raw_files(&config, &files);
+        let (_, edges) = gitnodes_graph::build_graph(&files, &config);
+        // Two resolved targets make two edges; the two unresolved ones are
+        // exactly the two diagnostics.
+        assert_eq!(edges.len(), 2);
+        assert_eq!(diagnostics_for(&report, "concepts/a.md").len(), 2);
     }
 }

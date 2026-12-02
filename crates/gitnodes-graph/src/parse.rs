@@ -17,6 +17,8 @@
 use gitnodes_domain::{BrainConfig, EdgeKind, split_frontmatter};
 use serde_yaml::Value;
 
+use crate::wikilink::scan_wikilinks;
+
 /// A typed Brain doc parsed out of raw markdown. Internal to the graph build;
 /// not exposed as a public API surface.
 pub struct Parsed {
@@ -33,6 +35,17 @@ pub struct Parsed {
 pub struct ParsedLink {
     pub target: String,
     pub kind: EdgeKind,
+    /// How `target` is to be read: a relative path, or a wikilink name.
+    pub form: LinkForm,
+}
+
+/// The syntax a body link was written in. Frontmatter links are always `Path`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkForm {
+    /// A path, relative to the note for body links.
+    Path,
+    /// A `[[wikilink]]` target, resolved through [`crate::WikiIndex`].
+    Wiki,
 }
 
 /// True if a path should be included in the Brain graph.
@@ -87,6 +100,7 @@ pub fn parse_file(raw: &str, rel: &str, sha: &str, config: &BrainConfig) -> Opti
 
     let summary = extract_summary(body);
     let mut links = extract_links(body);
+    links.extend(extract_wikilinks(body));
     links.extend(extract_frontmatter_links(&frontmatter, &node_type, config));
 
     Some(Parsed {
@@ -306,6 +320,7 @@ fn extract_links(body: &str) -> Vec<ParsedLink> {
                 out.push(ParsedLink {
                     target: clean,
                     kind: EdgeKind::Body,
+                    form: LinkForm::Path,
                 });
             }
             i = i + 2 + end + 1;
@@ -314,6 +329,17 @@ fn extract_links(body: &str) -> Vec<ParsedLink> {
         i += 1;
     }
     out
+}
+
+fn extract_wikilinks(body: &str) -> Vec<ParsedLink> {
+    scan_wikilinks(body)
+        .into_iter()
+        .map(|link| ParsedLink {
+            target: link.target,
+            kind: EdgeKind::Body,
+            form: LinkForm::Wiki,
+        })
+        .collect()
 }
 
 fn extract_frontmatter_links(
@@ -341,6 +367,7 @@ fn extract_frontmatter_links(
                 out.push(ParsedLink {
                     target,
                     kind: EdgeKind::Frontmatter(field.clone()),
+                    form: LinkForm::Path,
                 });
             }
         }

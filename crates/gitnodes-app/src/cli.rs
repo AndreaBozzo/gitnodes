@@ -188,8 +188,13 @@ tags: [optional, tags]\n\
 
     s.push_str(
         "## Linking notes\n\n\
-- Use **standard markdown links**: `[Other note](../concepts/other-note.md)`.\n\
-- Do **not** use `[[wikilinks]]` — GitNodes does not parse them.\n\
+- Use **standard markdown links**: `[Other note](../concepts/other-note.md)`. They also render \
+on GitHub, so prefer them for notes that are read there.\n\
+- `[[wikilinks]]` are links too: `[[other-note]]`, `[[other-note|label]]`, \
+`[[other-note#heading]]`, or a path from the brain root, `[[concepts/other-note]]`. A bare name \
+matches a file name anywhere in the brain, ignoring case. If two notes share the name, write the \
+path, because an ambiguous or missing wikilink makes no link and `gitnodes doctor` reports it. \
+Wikilinks inside code and `![[embeds]]` are ignored.\n\
 - Typed edges come from the `link_fields` listed above (a frontmatter field whose value \
 is the path or slug of another note).\n\
 - Shared `tags:` cluster related notes in the graph.\n\n",
@@ -987,9 +992,13 @@ mod tests {
         let cfg = gitnodes_domain::BrainConfig::default();
         let root = Path::new("/brains/example");
         let md = render_agents_md(&cfg, root);
-        // The non-obvious gotcha every agent must know.
-        assert!(md.contains("[[wikilinks]]"));
+        // Both link forms are taught, with the ambiguity rule agents must know.
         assert!(md.contains("standard markdown links"));
+        assert!(md.contains("`[[wikilinks]]` are links too"));
+        assert!(md.contains("`[[other-note|label]]`"));
+        assert!(md.contains("`[[concepts/other-note]]`"));
+        assert!(md.contains("ambiguous or missing wikilink makes no link"));
+        assert!(!md.contains("does not parse them"));
         // Node types are enumerated with their directories.
         assert!(md.contains("`concepts/`"));
         assert!(md.contains("GitNodes knowledge base"));

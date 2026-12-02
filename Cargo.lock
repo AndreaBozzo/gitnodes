@@ -1230,6 +1230,7 @@ name = "gitnodes-graph"
 version = "0.2.0"
 dependencies = [
  "gitnodes-domain",
+ "pulldown-cmark",
  "serde_yaml",
 ]
 

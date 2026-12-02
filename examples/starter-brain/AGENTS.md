@@ -32,8 +32,8 @@ tags: [optional, tags]
 
 ## Linking notes
 
-- Use **standard markdown links**: `[Other note](../concepts/other-note.md)`.
-- Do **not** use `[[wikilinks]]` — GitNodes does not parse them.
+- Use **standard markdown links**: `[Other note](../concepts/other-note.md)`. They also render on GitHub, so prefer them for notes that are read there.
+- `[[wikilinks]]` are links too: `[[other-note]]`, `[[other-note|label]]`, `[[other-note#heading]]`, or a path from the brain root, `[[concepts/other-note]]`. A bare name matches a file name anywhere in the brain, ignoring case. If two notes share the name, write the path, because an ambiguous or missing wikilink makes no link and `gitnodes doctor` reports it. Wikilinks inside code and `![[embeds]]` are ignored.
 - Typed edges come from the `link_fields` listed above (a frontmatter field whose value is the path or slug of another note).
 - Shared `tags:` cluster related notes in the graph.
 

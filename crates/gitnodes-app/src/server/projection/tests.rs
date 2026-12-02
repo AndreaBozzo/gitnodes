@@ -272,6 +272,82 @@ async fn snapshot_materializes_backlinks_and_sync_state() {
     assert_eq!(backlink_count, 1);
 }
 
+fn typed_note(body: &str) -> String {
+    format!("---\ntype: concept\ntopic: T\n---\n{body}\n")
+}
+
+/// The body edges of a snapshot as sorted `(from, to)` path pairs.
+fn snapshot_body_edges(snapshot: &ProjectionSnapshot) -> Vec<(String, String)> {
+    let path_of = |id: u32| {
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.node_id == i64::from(id))
+            .map(|node| node.path.clone())
+            .unwrap()
+    };
+    let mut pairs: Vec<_> = snapshot
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == gitnodes_domain::EdgeKind::Body)
+        .map(|edge| (path_of(edge.from), path_of(edge.to)))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+fn snapshot_backlinks(snapshot: &ProjectionSnapshot) -> Vec<(String, String)> {
+    let mut pairs: Vec<_> = snapshot
+        .backlinks
+        .iter()
+        .map(|link| (link.source_path.clone(), link.target_path.clone()))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+#[test]
+fn wikilink_backlinks_follow_the_graph_edges() {
+    let config = BrainConfig::default();
+    let body = "[[b]] [[B#h|label]] [[adrs/c]] [[dup]] [[missing]] [[a]] [[#h]] [[readme]] \
+                [[untyped]]\n\n```\n[[d]]\n```\n`[[d]]` ![[d]]";
+    let snapshot = ProjectionSnapshot::from_raw_files(
+        &[
+            raw("concepts/a.md", "sha-a", &typed_note(body)),
+            raw("deep/b.md", "sha-b", &typed_note("x")),
+            raw("adrs/c.md", "sha-c", &typed_note("x")),
+            raw("concepts/d.md", "sha-d", &typed_note("x")),
+            raw("x/dup.md", "sha-x", &typed_note("x")),
+            raw("y/dup.md", "sha-y", &typed_note("x")),
+            raw("README.md", "sha-r", &typed_note("x")),
+            raw("concepts/untyped.md", "sha-u", "# no frontmatter\n"),
+        ],
+        &config,
+    );
+
+    let expected = vec![
+        ("concepts/a.md".to_string(), "adrs/c.md".to_string()),
+        ("concepts/a.md".to_string(), "deep/b.md".to_string()),
+    ];
+    assert_eq!(snapshot_body_edges(&snapshot), expected);
+    assert_eq!(snapshot_backlinks(&snapshot), expected);
+}
+
+#[test]
+fn wikilink_backlinks_are_distinct_per_pair() {
+    let snapshot = ProjectionSnapshot::from_raw_files(
+        &[
+            raw("a.md", "sha-a", &typed_note("[[b]] [[b|again]] [b](b.md)")),
+            raw("b.md", "sha-b", &typed_note("x")),
+        ],
+        &BrainConfig::default(),
+    );
+    assert_eq!(
+        snapshot_backlinks(&snapshot),
+        [("a.md".to_string(), "b.md".to_string())]
+    );
+}
+
 #[tokio::test]
 async fn node_neighbors_resolves_edges_in_both_directions() {
     let pool = test_pool().await;
@@ -328,6 +404,43 @@ async fn node_neighbors_resolves_edges_in_both_directions() {
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn node_neighbors_includes_wikilink_edges() {
+    let pool = test_pool().await;
+    let target = target("org", "repo-wikilinks", "main");
+    let target_id = ensure_target_id(&pool, &target).await.unwrap();
+    let snapshot = ProjectionSnapshot::from_raw_files(
+        &[
+            raw(
+                "concepts/a.md",
+                "sha-a",
+                &typed_note("[[b|label]] [[gone]]"),
+            ),
+            raw("deep/er/b.md", "sha-b", &typed_note("x")),
+        ],
+        &BrainConfig::default(),
+    );
+    persist_snapshot(&pool, target_id, &snapshot, "test-wikilinks")
+        .await
+        .unwrap();
+
+    let from_a = node_neighbors_from_pool(&pool, target_id, "concepts/a.md")
+        .await
+        .unwrap()
+        .expect("a is a node");
+    assert_eq!(from_a.len(), 1, "{from_a:?}");
+    assert_eq!(from_a[0].path, "deep/er/b.md");
+    assert_eq!(from_a[0].direction, "outgoing");
+
+    let into_b = node_neighbors_from_pool(&pool, target_id, "deep/er/b.md")
+        .await
+        .unwrap()
+        .expect("b is a node");
+    assert_eq!(into_b.len(), 1, "{into_b:?}");
+    assert_eq!(into_b[0].path, "concepts/a.md");
+    assert_eq!(into_b[0].direction, "incoming");
 }
 
 #[tokio::test]

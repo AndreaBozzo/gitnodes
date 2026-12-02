@@ -19,7 +19,7 @@ use std::time::Instant;
 
 use gitnodes_domain::EdgeKind;
 use gitnodes_domain::{BrainConfig, BrainError, Edge, Node, TargetKey, split_frontmatter};
-use gitnodes_graph::{RawFile, build_graph, parse_file};
+use gitnodes_graph::{LinkForm, RawFile, WikiIndex, WikiResolution, build_graph, parse_file};
 use gitnodes_storage::GithubStorage;
 use sqlx::SqlitePool;
 
@@ -303,6 +303,7 @@ impl ProjectionSnapshot {
         let parsed_by_path: HashMap<&str, _> =
             parsed.iter().map(|doc| (doc.rel.as_str(), doc)).collect();
         let known_paths: HashSet<String> = parsed.iter().map(|doc| doc.rel.clone()).collect();
+        let wiki_index = WikiIndex::from_parsed(&parsed);
         let mut work_items = Vec::new();
         let mut work_item_bindings = Vec::new();
 
@@ -335,8 +336,17 @@ impl ProjectionSnapshot {
                 if link.kind != EdgeKind::Body {
                     continue;
                 }
-                let Some(target_path) = resolve_link_path(from_dir, &link.target) else {
-                    continue;
+                let target_path = match link.form {
+                    LinkForm::Wiki => match wiki_index.resolve(&link.target) {
+                        WikiResolution::Found(path) => path,
+                        WikiResolution::Missing | WikiResolution::Ambiguous(_) => continue,
+                    },
+                    LinkForm::Path => {
+                        let Some(path) = resolve_link_path(from_dir, &link.target) else {
+                            continue;
+                        };
+                        path
+                    }
                 };
                 if target_path == doc.rel || !known_paths.contains(&target_path) {
                     continue;

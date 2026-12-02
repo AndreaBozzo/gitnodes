@@ -5,6 +5,16 @@ versioning once public releases begin.
 
 ## Unreleased
 
+### Added
+
+- `[[wikilinks]]` in note bodies now make body edges and backlinks:
+  `[[target]]`, `[[target|label]]`, `[[target#heading]]`, or a path from the
+  brain root. A bare name matches a file name anywhere in the brain, ignoring
+  case. Wikilinks inside code and `![[embeds]]` are ignored. A missing target
+  (`link_unresolved`) or a name shared by several notes (`link_ambiguous`) makes
+  no edge and is listed by `gitnodes doctor` and `validate_brain`. The generated
+  `AGENTS.md` now allows wikilinks.
+
 ## 0.2.0 — 2026-08-29
 
 A consolidation release: no new subsystems, but the packaging, dependencies,
