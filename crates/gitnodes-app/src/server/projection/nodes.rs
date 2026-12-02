@@ -134,7 +134,7 @@ async fn fetch_neighbors(
          WHERE e.target_id = ? AND e.{anchor_col} = ? \
          ORDER BY n.path ASC, e.kind ASC"
     );
-    let rows = sqlx::query(&sql)
+    let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(target_id)
         .bind(node_id)
         .fetch_all(pool)

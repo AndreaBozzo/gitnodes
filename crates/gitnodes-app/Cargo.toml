@@ -27,9 +27,9 @@ tower-http = { version = "0.7", features = ["fs", "cors"], optional = true }
 http = { version = "1", optional = true }
 base64 = { version = "0.23", optional = true }
 dotenvy = { version = "0.15", optional = true }
-tower-sessions = { version = "0.14", features = ["private"], optional = true }
-tower-sessions-sqlx-store = { version = "0.15", features = ["sqlite"], optional = true }
-sqlx = { version = "0.8", default-features = false, features = ["sqlite", "runtime-tokio-rustls", "migrate"], optional = true }
+tower-sessions = { version = "0.15", features = ["private"], optional = true }
+tower-sessions-sqlx-store = { version = "0.16", features = ["sqlite"], optional = true }
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"], optional = true }
 time = { version = "0.3", optional = true }
 reqwest = { version = "0.13", features = ["json", "query"], optional = true }
 serde_json = { version = "1" }
@@ -44,9 +44,9 @@ ammonia = { version = "4", optional = true }
 infer = { version = "0.19", default-features = false, optional = true }
 tower_governor = { version = "0.8", optional = true }
 include_dir = { version = "0.7", optional = true }
-rmcp = { version = "2.0", default-features = false, features = ["macros", "server", "transport-io"], optional = true }
+rmcp = { version = "3.12", default-features = false, features = ["macros", "server", "transport-io"], optional = true }
 schemars = { version = "1.2", optional = true }
-pulldown-cmark = { version = "0.12", default-features = false, features = ["html"] }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 gitnodes-domain = { path = "../gitnodes-domain" }
 gitnodes-graph = { path = "../gitnodes-graph" }
 gitnodes-storage = { path = "../gitnodes-storage", optional = true }

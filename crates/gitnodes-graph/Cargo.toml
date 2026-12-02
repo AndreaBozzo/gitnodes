@@ -9,5 +9,5 @@ description = "Pure graph building + force-directed layout for gitnodes. No I/O.
 
 [dependencies]
 gitnodes-domain = { path = "../gitnodes-domain" }
-pulldown-cmark = { version = "0.12", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false }
 serde_yaml = "0.9"

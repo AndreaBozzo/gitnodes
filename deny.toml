@@ -2,8 +2,8 @@
 ignore = [
   # Transitive through Leptos; upstream has no maintained replacement release.
   "RUSTSEC-2024-0436",
-  # Transitive through the Leptos macro stack; no patched release exists.
-  "RUSTSEC-2026-0173",
+  # Unmaintained, through serde_yaml; no drop-in maintained replacement.
+  "RUSTSEC-2024-0449",
 ]
 
 [licenses]

@@ -99,6 +99,7 @@ async fn add_column_if_missing(pool: &SqlitePool, column: ColumnSpec) -> Result<
         "ALTER TABLE targets ADD COLUMN {} {}",
         column.name, column.spec
     );
-    sqlx::query(&stmt).execute(pool).await?;
+    // Built only from the `&'static str` fields of `ColumnSpec`.
+    sqlx::query(sqlx::AssertSqlSafe(stmt)).execute(pool).await?;
     Ok(())
 }
