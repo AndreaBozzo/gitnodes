@@ -1134,7 +1134,7 @@ dependencies = [
  "leptos_meta",
  "leptos_router",
  "pulldown-cmark",
- "rand 0.8.8",
+ "rand 0.10.4",
  "reqwest",
  "rmcp",
  "schemars",
@@ -1165,7 +1165,7 @@ version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "gitnodes-domain",
- "rand 0.8.8",
+ "rand 0.10.4",
  "reqwest",
  "serde",
  "tower-sessions",
